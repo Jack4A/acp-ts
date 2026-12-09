@@ -1,0 +1,153 @@
+/// <reference lib="esnext.disposable" />
+export type AgentKind = 'codex' | 'claude' | 'opencode' | 'gemini' | 'qwen' | 'kimi' | 'copilot' | 'cursor';
+export type MaybePromise<T> = T | Promise<T>;
+export type JsonObject = Record<string, unknown>;
+export type ContentBlock = { type: 'text'; text: string; _meta?: JsonObject } | { type: 'image'; data: string; mimeType: string; _meta?: JsonObject } | ({ type: string } & JsonObject);
+export type Input = string | ContentBlock[];
+/** true allows this request once; false rejects it. */
+export type PermissionDecision = boolean | 'allow-once' | 'reject-once' | { optionId: string };
+export interface PermissionRequest {
+  sessionId: string;
+  toolCall: { toolCallId: string; title?: string; kind?: string; status?: string; [key: string]: unknown };
+  options: { optionId: string; name: string; kind: string; [key: string]: unknown }[];
+  [key: string]: unknown;
+}
+export interface QuestionRequest {
+  sessionId?: string;
+  mode: 'form' | 'url';
+  message: string;
+  requestedSchema?: JsonObject;
+  url?: string;
+  [key: string]: unknown;
+}
+export interface QuestionResponse {
+  action: 'accept' | 'decline' | 'cancel';
+  content?: unknown;
+  _meta?: JsonObject;
+}
+interface InteractionBase { id: string; sessionId: string | null; turnId: string | null; blocking: boolean }
+export type Interaction = (InteractionBase & { type: 'permission'; request: PermissionRequest }) | (InteractionBase & { type: 'question'; request: QuestionRequest });
+export interface ModelDefinition { id: string; name?: string; contextWindow?: number }
+export interface ProviderOptions {
+  protocol: 'responses' | 'messages' | 'chat-completions';
+  baseUrl: string;
+  apiKeyEnv?: string;
+  apiKey?: string;
+}
+export interface SpawnOptions {
+  agent?: AgentKind;
+  executable?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  offline?: boolean;
+  model?: string;
+  models?: ModelDefinition[];
+  provider?: ProviderOptions;
+  thinkingEffort?: string;
+  mode?: string;
+  approvalMode?: string;
+  allowUrlElicitation?: boolean;
+  onInteraction?: (request: Interaction) => MaybePromise<PermissionDecision | QuestionResponse>;
+  onPermission?: (request: PermissionRequest, context: Extract<Interaction, { type: 'permission' }>) => MaybePromise<PermissionDecision>;
+  onQuestion?: (request: QuestionRequest, context: Extract<Interaction, { type: 'question' }>) => MaybePromise<QuestionResponse>;
+}
+export type PresetOptions = Omit<SpawnOptions, 'agent'>;
+export interface SessionOptions { cwd?: string; model?: string; queueCapacity?: number; mcpServers?: JsonObject[]; meta?: JsonObject }
+export interface Capabilities { resume: boolean; history: boolean; steer: boolean; close: boolean; list: boolean }
+export interface InitializeInfo { protocolVersion: number; agentInfo?: { name: string; version?: string }; agentCapabilities: JsonObject; [key: string]: unknown }
+export interface AuthMethod { id: string; name: string; description?: string; type?: string; [key: string]: unknown }
+export interface AuthenticationState { status: 'unverified' | 'required' | 'authenticating' | 'authenticated' | 'failed' | 'closed'; methodId?: string; error?: unknown }
+export interface State { status: string; turnId?: string; interactions?: number }
+export interface Setting { id: string; current: string; options: { id: string; name: string; description?: string | null }[] }
+export interface SessionSettings { model: Setting | null; thinkingEffort: Setting | null; mode: Setting | null; approvalMode: Setting | null }
+export interface ModelList { current: string; models: { id: string; name: string; description?: string | null; group?: string | null }[] }
+export interface PromptResponse { stopReason: string; [key: string]: unknown }
+export interface Reply { text: string; stopReason: string; response: PromptResponse }
+export type TurnOutcome = { status: 'completed' | 'cancelled'; stopReason: string; response: PromptResponse } | { status: 'not_started'; reason: string };
+export interface InteractionEvent { type: 'requested' | 'resolved' | 'complete'; interaction?: Interaction; resolution?: unknown; data?: unknown }
+export interface Event {
+  sessionId: string;
+  turnId: string;
+  sequence: number;
+  type: 'text' | 'thought' | 'update' | 'interaction' | 'queued' | 'submitted' | 'steer' | 'finished';
+  text?: string;
+  thought?: string;
+  update?: { sessionUpdate: string; [key: string]: unknown };
+  interaction?: InteractionEvent;
+  data?: unknown;
+  outcome?: TurnOutcome;
+  error?: { message: string; native: unknown };
+}
+export class SdkError extends Error {
+  constructor(message: string, code: string, details?: unknown, cause?: unknown);
+  readonly code: string;
+  readonly details?: unknown;
+}
+export class Agent implements AsyncDisposable {
+  private constructor();
+  static spawn(options: SpawnOptions): Promise<Agent>;
+  static codex(options?: PresetOptions): Promise<Agent>;
+  static claude(options?: PresetOptions): Promise<Agent>;
+  static opencode(options?: PresetOptions): Promise<Agent>;
+  static gemini(options?: PresetOptions): Promise<Agent>;
+  static qwen(options?: PresetOptions): Promise<Agent>;
+  static kimi(options?: PresetOptions): Promise<Agent>;
+  static copilot(options?: PresetOptions): Promise<Agent>;
+  static cursor(options?: PresetOptions): Promise<Agent>;
+  static command(executable: string, options?: PresetOptions): Promise<Agent>;
+  static available(): { id: AgentKind; name: string }[];
+  static install(agent: AgentKind, options?: { offline?: boolean }): Promise<{ agent: AgentKind; version: string; launcher: string; cached: boolean }>;
+  readonly info: InitializeInfo;
+  readonly capabilities: Capabilities;
+  readonly authentication: AuthenticationState;
+  readonly authMethods: AuthMethod[];
+  readonly pendingInteractions: Interaction[];
+  readonly closed: boolean;
+  readonly stderr: string;
+  session(options?: string | SessionOptions): Promise<Session>;
+  resume(id: string, options?: string | SessionOptions): Promise<Session>;
+  listSessions(options?: { cwd?: string; cursor?: string }): Promise<{ sessions: { sessionId: string; cwd: string; [key: string]: unknown }[]; nextCursor?: string }>;
+  authenticate(methodId: string): Promise<JsonObject>;
+  shutdown(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+export class Session implements AsyncDisposable {
+  private constructor();
+  readonly id: string;
+  readonly state: State;
+  readonly settings: SessionSettings;
+  readonly models: ModelList;
+  readonly usage: JsonObject | null;
+  readonly plan: JsonObject | null;
+  readonly commands: { name: string; description: string; [key: string]: unknown }[];
+  readonly queue: string[];
+  readonly pendingInteractions: Interaction[];
+  prompt(input: Input): Promise<Reply>;
+  start(input: Input): Promise<Turn>;
+  enqueue(input: Input): Promise<Turn>;
+  compact(): Promise<Turn>;
+  command(name: string, args?: string): Promise<Turn>;
+  setModel(id: string): Promise<void>;
+  setMode(id: string): Promise<unknown>;
+  setThinkingEffort(effort: string): Promise<void>;
+  setApprovalMode(mode: string): Promise<void>;
+  setConfig(id: string, value: string): Promise<unknown>;
+  cancel(): Promise<void>;
+  cancelAll(): Promise<void>;
+  clearQueue(): Promise<void>;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+export class Turn implements AsyncIterableIterator<Event> {
+  private constructor();
+  readonly id: string;
+  readonly state: State;
+  result(): Promise<TurnOutcome>;
+  steer(input: string): Promise<JsonObject>;
+  cancel(): Promise<void>;
+  nextEvent(): Promise<Event | null>;
+  [Symbol.asyncIterator](): AsyncIterableIterator<Event>;
+  next(): Promise<IteratorResult<Event>>;
+  /** Breaking a for-await loop cancels this turn and aborts its queued follow-ups. */
+  return(): Promise<IteratorResult<Event>>;
+}

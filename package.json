@@ -1,0 +1,66 @@
+{
+  "name": "acp-ts",
+  "version": "0.1.0",
+  "description": "Async JavaScript/TypeScript SDK for coding agents, powered by the acp-rs Rust core",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jack4A/acp-ts.git"
+  },
+  "homepage": "https://github.com/Jack4A/acp-ts#readme",
+  "bugs": "https://github.com/Jack4A/acp-ts/issues",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "main": "./npm/index.cjs",
+  "module": "./npm/index.mjs",
+  "types": "./npm/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./npm/index.d.ts",
+      "import": "./npm/index.mjs",
+      "require": "./npm/index.cjs"
+    }
+  },
+  "files": [
+    "npm/index.cjs",
+    "npm/index.mjs",
+    "npm/index.d.ts",
+    "npm/native/**/*.node",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "README.md",
+    "npm/THIRD-PARTY-NOTICES.txt"
+  ],
+  "scripts": {
+    "build": "node scripts/build-node.cjs",
+    "build:debug": "node scripts/build-node.cjs --debug",
+    "test": "node --test --test-timeout=30000 npm/sdk.test.cjs",
+    "typecheck": "tsc --noEmit --strict --module nodenext --target es2022 npm/typecheck.mts",
+    "prepack": "node scripts/check-npm.cjs",
+    "prepublishOnly": "node scripts/check-npm.cjs --release"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "keywords": [
+    "acp",
+    "agent",
+    "rust",
+    "codex",
+    "claude",
+    "opencode"
+  ]
+}
