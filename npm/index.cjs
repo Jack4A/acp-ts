@@ -8,7 +8,7 @@ function binding() {
     try {
       native = require(path.join(__dirname, 'native', target, 'acp_rs.node'));
     } catch (cause) {
-      throw new Error(`Cannot load the acp-ts native SDK for ${target}. Install a package containing this platform's addon, or run npm run build in a source checkout.`, { cause });
+      throw new Error(`Cannot load the @jack4a/acp-ts native SDK for ${target}. Install a package containing this platform's addon, or run npm run build in a source checkout.`, { cause });
     }
   }
   return native;

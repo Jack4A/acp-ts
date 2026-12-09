@@ -1,5 +1,5 @@
 {
-  "name": "acp-ts",
+  "name": "@jack4a/acp-ts",
   "version": "0.1.0",
   "description": "Async JavaScript/TypeScript SDK for coding agents, powered by the acp-rs Rust core",
   "license": "MIT OR Apache-2.0",

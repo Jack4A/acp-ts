@@ -15,8 +15,8 @@ test = false
 doctest = false
 
 [dependencies]
-acp-rs = { git = "https://github.com/Jack4A/acp-rs.git", rev = "9a88179fb17e5185d15f1777b063bea1ea6da6a3", version = "0.1.0" }
-acp-rs-bindings = { git = "https://github.com/Jack4A/acp-rs.git", rev = "9a88179fb17e5185d15f1777b063bea1ea6da6a3", version = "0.1.0" }
+acp-rs = { git = "https://github.com/Jack4A/acp-rs.git", rev = "f2f7c6ec19104eff3e6e6d1d734216c2c1ce0c5d", version = "0.1.0" }
+acp-rs-bindings = { git = "https://github.com/Jack4A/acp-rs.git", rev = "f2f7c6ec19104eff3e6e6d1d734216c2c1ce0c5d", version = "0.1.0" }
 napi = { version = "=3.16.2", default-features = false, features = ["napi8", "tokio_rt", "serde-json"] }
 napi-derive = "=3.7.1"
 serde = { version = "1", features = ["derive"] }

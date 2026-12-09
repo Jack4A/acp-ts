@@ -2,12 +2,12 @@
 
 Async JavaScript/TypeScript SDK for local coding agents, powered by the shared [`acp-rs`](https://github.com/Jack4A/acp-rs) Rust core. Supports Codex, Claude Code, OpenCode, Gemini, Qwen, Kimi, Copilot, Cursor and custom ACP stdio agents.
 
-The npm package is **`acp-ts`**. It exports an in-process Node-API addon, ESM and CommonJS entry points, and TypeScript declarations. There is no CLI downloader, postinstall script or external ACP adapter. The Rust core is pinned to an explicit commit in `Cargo.toml`; this repository contains only the JavaScript/TypeScript and Node-API layers.
+The npm package is **`@jack4a/acp-ts`**. It exports an in-process Node-API addon, ESM and CommonJS entry points, and TypeScript declarations. There is no CLI downloader, postinstall script or external ACP adapter. The Rust core is pinned to an explicit commit in `Cargo.toml`; this repository contains only the JavaScript/TypeScript and Node-API layers.
 
 ## Usage
 
 ```js
-import { Agent } from 'acp-ts';
+import { Agent } from '@jack4a/acp-ts';
 
 const agent = await Agent.codex({
   approvalMode: 'ask',
@@ -26,10 +26,10 @@ try {
 }
 ```
 
-npm publication is pending. After publication, install with:
+Install from npm with:
 
 ```sh
-npm install acp-ts
+npm install @jack4a/acp-ts
 ```
 
 The package requires Node.js 22.19+. Published archives are intended to contain prebuilt addons for macOS and glibc Linux on x64/arm64. Agent authentication and provider configuration remain native.

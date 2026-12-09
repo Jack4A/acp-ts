@@ -1,4 +1,4 @@
-import { Agent, SdkError, type Event, type Interaction, type Reply } from 'acp-ts';
+import { Agent, SdkError, type Event, type Interaction, type Reply } from '@jack4a/acp-ts';
 
 async function example() {
   const agent = await Agent.codex({

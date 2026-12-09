@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Initial public preview of the `acp-ts` JavaScript/TypeScript SDK.
+Initial public preview of the `@jack4a/acp-ts` JavaScript/TypeScript SDK.
 
 - Agent, Session and Turn APIs with streaming events, native session-ID resume,
   bounded queues, cancellation, compaction and capability-gated steering.

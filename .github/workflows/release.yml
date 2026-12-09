@@ -1,6 +1,11 @@
 name: Build npm package
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish version 0.1.0 to npm after all platform checks pass
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 permissions:
@@ -69,6 +74,23 @@ jobs:
         with:
           name: npm-registry-package
           path: dist/*
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org/
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-registry-package
+          path: dist
+      - name: Publish @jack4a/acp-ts to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish dist/*.tgz --access public --registry=https://registry.npmjs.org/
   release:
     if: github.ref_type == 'tag'
     needs: package
