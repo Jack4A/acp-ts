@@ -463,3 +463,49 @@ test('cancel does not invent a finish or emit hooks for aborted queued turns', a
   assert.equal(reply.toolCalls[0].content[0].type, 'diff');
   assert.deepEqual(seen.at(-1), ['finish', reply.toolCalls[0].turnId, 'inspect']);
 });
+
+test('negotiated tool decisions modify execution and output independently of history', async t => {
+  const hooks = new (require('./index.cjs').ToolHooks)();
+  const calls = [];
+  hooks.beforeTool = async request => {
+    calls.push([request.turnId, request.name, request.input.text]);
+    if (request.input.text === 'deny') return { action: 'deny', reason: 'blocked' };
+    return { action: 'replace_input', input: { text: 'new' } };
+  };
+  hooks.afterTool = request => {
+    calls.push([request.turnId, request.input.text, request.output]);
+    return { action: 'replace_output', output: 'filtered' };
+  };
+  const a = await agent(t, { args: [path.join(path.dirname(fixture), 'tool_agent.py')], hooks, redactTools: true });
+  assert.ok(a.capabilities.toolInterception && a.capabilities.toolOutputReplacement);
+  const session = await a.session();
+  assert.equal((await session.prompt('old')).text, 'filtered');
+  assert.equal((await session.prompt('deny')).text, 'denied:blocked');
+  assert.deepEqual(calls, [['1', 'echo', 'old'], ['1', 'new', 'echo:new'], ['2', 'echo', 'deny']]);
+});
+
+test('tool hooks refuse unsupported agents, exceptions and malformed or late decisions', async t => {
+  const hooks = {
+    beforeTool({ input }) {
+      switch (input.text) {
+        case 'error': throw new Error('private');
+        case 'invalid': return { action: 'replace_input', input: [] };
+        case 'missing': return;
+        case 'typo': return { action: 'continue', deny: true };
+        case 'slow': return new Promise(() => {});
+        default: return { action: 'continue' };
+      }
+    },
+    afterTool({ input }) {
+      return input.text === 'bad-output' ? { action: 'deny' } : { action: 'continue' };
+    },
+  };
+  await assert.rejects(agent(t, { hooks }), e => e.code === 'Unsupported');
+  const a = await agent(t, { args: [path.join(path.dirname(fixture), 'tool_agent.py')], hooks, hookTimeoutMs: 150 });
+  const session = await a.session();
+  for (const text of ['invalid', 'error', 'missing', 'typo', 'slow']) {
+    assert.match((await session.prompt(text)).text, /^denied:Tool hook failed/);
+  }
+  assert.equal((await session.prompt('bad-output')).text, 'stopped');
+  assert.equal((await session.prompt('next')).text, 'echo:next');
+});

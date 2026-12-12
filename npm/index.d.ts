@@ -34,6 +34,17 @@ export interface ProviderOptions {
   apiKeyEnv?: string;
   apiKey?: string;
 }
+/** Decision hooks receive raw values even when redactTools is enabled. */
+export interface ToolRequest {
+  sessionId: string;
+  turnId: string;
+  toolCallId: string;
+  name: string;
+  input: JsonObject;
+  output: unknown;
+}
+export type BeforeToolDecision = { action: 'continue' } | { action: 'deny'; reason: string } | { action: 'replace_input'; input: JsonObject };
+export type AfterToolDecision = { action: 'continue' } | { action: 'replace_output'; output: unknown };
 export interface ToolRecord {
   sessionId: string;
   turnId: string;
@@ -52,12 +63,16 @@ export interface HookStats { skippedUpdates: number; dropped: number; timedOut: 
 export type ToolHandler = (tool: ToolRecord) => MaybePromise<void>;
 export function workerHook(moduleURL: string | { toString(): string }, options?: { timeoutMs?: number; concurrency?: number }): ToolHandler;
 export class ToolHooks implements Hooks {
+  beforeTool?: (request: ToolRequest) => MaybePromise<BeforeToolDecision>;
+  afterTool?: (request: ToolRequest) => MaybePromise<AfterToolDecision>;
   beforePrompt?: (blocks: ContentBlock[]) => MaybePromise<Input | null>;
   on(phase: 'started' | 'finished', handler: ToolHandler, options?: { name?: string }): () => void;
   toolStarted(tool: ToolRecord): Promise<void>;
   toolFinished(tool: ToolRecord): Promise<void>;
 }
 export interface Hooks {
+  beforeTool?: (request: ToolRequest) => MaybePromise<BeforeToolDecision>;
+  afterTool?: (request: ToolRequest) => MaybePromise<AfterToolDecision>;
   beforePrompt?: (blocks: ContentBlock[]) => MaybePromise<Input | null>;
   toolStarted?: (tool: ToolRecord) => MaybePromise<void>;
   toolFinished?: (tool: ToolRecord) => MaybePromise<void>;
@@ -96,7 +111,7 @@ export type LifecycleEvent =
   | { type: 'turn_finished'; sessionId: string; turnId: string; stopReason: string }
   | { type: 'turn_skipped'; sessionId: string; turnId: string; reason: string }
   | { type: 'turn_error'; sessionId: string; turnId: string; error: unknown };
-export interface Capabilities { toolEvents: boolean | null; toolResults: boolean | null; usage: boolean | null; toolInterception: boolean; resume: boolean; history: boolean; steer: boolean; close: boolean; list: boolean }
+export interface Capabilities { toolEvents: boolean | null; toolResults: boolean | null; usage: boolean | null; toolInterception: boolean; toolOutputReplacement: boolean; resume: boolean; history: boolean; steer: boolean; close: boolean; list: boolean }
 export interface InitializeInfo { protocolVersion: number; agentInfo?: { name: string; version?: string }; agentCapabilities: JsonObject; [key: string]: unknown }
 export interface AuthMethod { id: string; name: string; description?: string; type?: string; [key: string]: unknown }
 export interface AuthenticationState { status: 'unverified' | 'required' | 'authenticating' | 'authenticated' | 'failed' | 'closed'; methodId?: string; error?: unknown }

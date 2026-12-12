@@ -131,7 +131,7 @@ class Agent {
       if (typeof hooks !== 'object' || Array.isArray(hooks)) {
         throw new TypeError('hooks must be an object');
       }
-      const names = ['toolStarted', 'toolFinished', 'beforePrompt'];
+      const names = ['toolStarted', 'toolFinished', 'beforePrompt', 'beforeTool', 'afterTool'];
       // Hook instances can carry state alongside their prototype methods.
       const plain = [null, Object.prototype].includes(Object.getPrototypeOf(hooks));
       for (const key of Object.keys(hooks)) {
@@ -140,7 +140,7 @@ class Agent {
         }
       }
       if (!plain && !names.some(name => name in hooks)) {
-        throw new TypeError('Unknown tool hook: expected beforePrompt, toolStarted or toolFinished');
+        throw new TypeError('Unknown tool hook: expected beforePrompt, beforeTool, afterTool, toolStarted or toolFinished');
       }
       for (const name of names) {
         if (hooks[name] !== undefined && typeof hooks[name] !== 'function') {
@@ -163,7 +163,9 @@ class Agent {
       return onQuestion ? await onQuestion(item.request, item) : { action: 'cancel' };
     } : undefined;
     const filter = hooks?.beforePrompt ? async blocks => (await hooks.beforePrompt(blocks)) ?? null : undefined;
-    return new Agent(await call(() => binding().spawnAgent(config, callback, observe, filter)));
+    const before = hooks?.beforeTool ? async request => (await hooks.beforeTool(request)) ?? null : undefined;
+    const after = hooks?.afterTool ? async request => (await hooks.afterTool(request)) ?? null : undefined;
+    return new Agent(await call(() => binding().spawnAgent(config, callback, observe, filter, before, after)));
   }
   static codex(options = {}) { return Agent.spawn({ ...options, agent: 'codex' }); }
   static claude(options = {}) { return Agent.spawn({ ...options, agent: 'claude' }); }

@@ -50,3 +50,14 @@ function invalidExamples() {
   void Agent.spawn({ agent: 'missing' });
 }
 void invalidExamples;
+
+const decisions: import('@jack4a/acp-ts').Hooks = {
+  beforeTool(request) {
+    if (request.name === 'Edit') return { action: 'deny', reason: 'read-only' };
+    return { action: 'replace_input', input: request.input };
+  },
+  async afterTool(request) {
+    return { action: 'replace_output', output: request.output };
+  },
+};
+void decisions;

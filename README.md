@@ -51,6 +51,49 @@ Replace `Agent.codex()` with `Agent.claude()`, `opencode()`, `gemini()`, `qwen()
 
 See the [online guide](https://jack4a.github.io/acp-rs/) for multi-turn sessions, streaming, resume, permissions, queues, cancellation, settings and custom provider registration.
 
+## Tool decisions
+
+The source build supports `beforeTool` and `afterTool` with the Claude bridge
+and ACP peers implementing the opt-in `toolHooks` v1 extension. External Claude
+launchers require Claude Code 2.1.322 or later. When no launcher is selected or
+found, the bridge uses the SDK's bundled CLI. Unsupported agents reject the
+requested phase at startup with `Unsupported`. Register one handler per phase.
+
+```ts
+import { Agent } from '@jack4a/acp-ts';
+
+const client = await Agent.claude({
+  hooks: {
+    beforeTool({ name, input }) {
+      if (name === 'Edit') return { action: 'deny', reason: 'Editing disabled' };
+      if (name === 'Read' && input.file_path === 'draft.txt') {
+        return { action: 'replace_input', input: { ...input, file_path: 'public.txt' } };
+      }
+      return { action: 'continue' };
+    },
+    afterTool({ name, output }) {
+      const result = output as { file?: { content?: string } } | null;
+      if (name === 'Read' && typeof result?.file?.content === 'string') {
+        return { action: 'replace_output', output: {
+          ...result, file: { ...result.file, content: '[hidden]' }
+        } };
+      }
+      return { action: 'continue' };
+    }
+  }
+});
+await client.shutdown();
+```
+
+Continue and input replacement leave native permission checks in place.
+Provide the entire replacement input or result, preserving the tool's schema.
+A successful result can be changed for the model only. This cannot undo a
+write or remove data from raw events or logs. Decision handlers receive raw
+values even with observer redaction enabled. The hook timeout also applies to
+decisions, and the hook capacity limits concurrent decisions per connection.
+An invalid response, error or timeout denies a pending call. A failed result
+hook stops the Claude turn with an error. Late decisions are ignored.
+
 ## Tool observers and history
 
 Run `node --experimental-strip-types examples/tool_hooks.mts` from this checkout after building the SDK. The local fixture
@@ -85,8 +128,7 @@ previous content.
 
 Use `session.start(input, { collectTools: true })` or
 `session.enqueue(input, { collectTools: true })`. Read `turn.toolCalls` after
-`await turn.result()`. Plain hook objects accept `toolStarted`, `toolFinished`
-and `beforePrompt`. The filter receives blocks for prompts, queued inputs,
+`await turn.result()`. Plain hook objects support observers and the `beforePrompt` filter. The filter receives blocks for prompts, queued inputs,
 commands and steering. Return a string or blocks to proceed, or `null` to
 reject. Queued inputs are filtered once. A filter alone enables no tool observers.
 
@@ -96,9 +138,9 @@ function. Observers run in registration order. Use `workerHook(moduleURL)` for
 blocking work in a worker thread. The module must default-export a function.
 
 `maxToolCalls` (1024) and `maxToolBytes` (4 MiB) bound tool history and
-callback data per turn. `hookStats.skippedUpdates` counts notifications beyond
+observer data per turn. `hookStats.skippedUpdates` counts notifications beyond
 the ID limit. `truncated` marks omitted fields. `redactTools: true` hides
-titles, arguments, output and content in hooks and history. Explicit names,
+titles, arguments, output and content in observers and history. Explicit names,
 IDs and raw ACP events remain visible.
 
 `agent.lifecycle()` subscribes immediately. Each subscription starts with

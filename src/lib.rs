@@ -30,8 +30,39 @@ pub async fn spawn_agent(
     callback: Option<InteractionCallback>,
     tool_callback: Option<InteractionCallback>,
     prompt_callback: Option<InteractionCallback>,
+    before_callback: Option<InteractionCallback>,
+    after_callback: Option<InteractionCallback>,
 ) -> napi::Result<NativeAgent> {
     let mut builder = common::builder(options).map_err(sdk_error)?;
+    let decision = |callback: InteractionCallback| {
+        let callback = Arc::new(callback);
+        move |request: acp_rs::ToolRequest| {
+            let callback = callback.clone();
+            async move {
+                let failed = |_| acp_rs::Error::Io("tool callback failed".into());
+                callback
+                    .call_async(common::value(request)?)
+                    .await
+                    .map_err(failed)?
+                    .await
+                    .map_err(failed)
+            }
+        }
+    };
+    if let Some(callback) = before_callback {
+        let run = decision(callback);
+        builder = builder.before_tool(move |request| {
+            let result = run(request);
+            async move { common::tool_decision(result.await?) }
+        });
+    }
+    if let Some(callback) = after_callback {
+        let run = decision(callback);
+        builder = builder.after_tool(move |request| {
+            let result = run(request);
+            async move { common::tool_decision(result.await?) }
+        });
+    }
     if let Some(callback) = prompt_callback {
         let callback = Arc::new(callback);
         builder = builder.before_prompt(move |blocks| {
