@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Implement the stdio transport, sessions, presets and hooks in TypeScript for Node.js.
+- Package the compiled JavaScript and declarations in one portable npm archive.
+
 ## 0.1.0
 
 Initial public preview of the `@jack4a/acp-ts` JavaScript/TypeScript SDK.

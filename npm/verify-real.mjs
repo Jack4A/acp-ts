@@ -37,7 +37,7 @@ try {
     if (event.text) { firstTextMs ??= performance.now() - start; chunks++; text += event.text; }
   }
   assert.ok(text.includes(nonce), 'multi-turn memory missing');
-  assert.ok(chunks > 0, 'no text events crossed the native addon');
+  assert.ok(chunks > 0, 'no text events received');
   assert.equal((await turn.result()).status, 'completed');
   report.cases.streaming = { pass: true, chunks, firstTextMs, elapsedMs: performance.now() - start };
   const id = session.id;

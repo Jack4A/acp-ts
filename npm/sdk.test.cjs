@@ -20,10 +20,7 @@ async function waitFor(turn, predicate) {
   }
 }
 async function waitForInteraction(promise) {
-  // Interaction callbacks intentionally use weak handles. Keep this test process
-  // alive while it waits only on a JavaScript promise with no native async work.
-  const keepAlive = setInterval(() => {}, 1000);
-  try { await promise; } finally { clearInterval(keepAlive); }
+  await promise;
 }
 async function collect(turn) {
   let text = '';
@@ -62,7 +59,7 @@ test('ESM and CommonJS expose the same SDK and reject invalid options explicitly
   await assert.rejects(Agent.spawn({ agent: 'missing' }), e => e instanceof SdkError && e.code === 'InvalidConfig');
   await assert.rejects(Agent.command('python3', { unexpected: true }), e => e.code === 'InvalidConfig');
 });
-test('multi-turn, concurrent sessions, structured content and snapshots use the Rust core', async t => {
+test('multi-turn, concurrent sessions, structured content and snapshots over stdio', async t => {
   const a = await agent(t);
   const [s, other] = await Promise.all([a.session(), a.session()]);
   assert.notEqual(s.id, other.id);
@@ -85,7 +82,7 @@ test('batched reads preserve every event, order and EOF; overflow stays an error
   const turn = await s.start('burst');
   await turn.result(); // All events are queued, but fewer than the core ring capacity.
   let reads = 0;
-  turn._native = new Proxy(turn._native, { get(target, key) {
+  turn._handle = new Proxy(turn._handle, { get(target, key) {
     if (key === 'nextEvents') return () => { reads++; return target.nextEvents(); };
     const value = Reflect.get(target, key);
     return typeof value === 'function' ? value.bind(target) : value;
@@ -95,18 +92,18 @@ test('batched reads preserve every event, order and EOF; overflow stays an error
     [...Array.from({ length: 120 }, (_, i) => String(i)), 'burst']);
   assert.ok(events.every((e, i) => i === 0 || e.sequence > events[i - 1].sequence));
   assert.equal(events.at(-1).type, 'finished');
-  assert.equal(reads, 2, 'queued events should share native reads, including EOF');
+  assert.equal(reads, 2, 'queued events should share batched reads, including EOF');
   assert.equal(await turn.nextEvent(), null);
   const flood = await s.start('flood');
   await flood.result();
   await assert.rejects(collect(flood), e => e.code === 'Lagged');
   assert.equal((await s.prompt('after overflow')).text, 'after overflow');
 });
-test('property getters request only their own native field', async t => {
+test('property getters request only their own session field', async t => {
   const a = await agent(t, { env: { ACP_TEST_SETTINGS: '1' } });
   const session = await a.session();
   const fields = [];
-  session._native = new Proxy(session._native, { get(target, key) {
+  session._handle = new Proxy(session._handle, { get(target, key) {
     if (key === 'snapshot') return () => { throw new Error('unexpected full snapshot'); };
     if (key === 'get') return field => { fields.push(field); return target.get(field); };
     const value = Reflect.get(target, key);
@@ -120,7 +117,7 @@ test('property getters request only their own native field', async t => {
   assert.deepEqual(fields, ['state', 'queue', 'usage', 'settings']);
 });
 test('native IDs resume after a new Agent process and compact preserves memory', async t => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-rs-resume-'));
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-ts-resume-'));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
   const options = { env: { ACP_TEST_STORE: path.join(tmp, 'sessions.json') } };
   const a = await agent(t, options);
@@ -228,7 +225,7 @@ test('settings are actual selectors; unknown models and unsupported registration
   await assert.rejects(s.setModel('unlisted'), e => e.code === 'UnknownModel');
   await assert.rejects(Agent.command('python3', { args: [fixture], models: [{ id: 'custom' }] }), e => e.code === 'Unsupported');
 });
-test('authentication lifecycle and connection loss are preserved across the binding', async t => {
+test('authentication lifecycle and connection loss are observable', async t => {
   const a = await agent(t, { env: { ACP_TEST_REQUIRE_AUTH: '1' } });
   await assert.rejects(a.session(), e => e.code === 'Rpc');
   assert.equal(a.authentication.status, 'required');
@@ -240,7 +237,7 @@ test('authentication lifecycle and connection loss are preserved across the bind
   await assert.rejects(a.shutdown(), e => e.code === 'AgentExited');
 });
 test('shutdown reaps native process; retaining JS objects does not keep a closed SDK alive', async t => {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-rs-shutdown-'));
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-ts-shutdown-'));
   t.after(() => fs.rm(tmp, { recursive: true, force: true }));
   const pidFile = path.join(tmp, 'pid');
   const code = `const {Agent}=require(${JSON.stringify(path.resolve(__dirname, 'index.cjs'))});(async()=>{globalThis.kept=await Agent.command('python3',{args:[${JSON.stringify(fixture)}],env:{ACP_TEST_PID_FILE:${JSON.stringify(pidFile)}},onPermission:()=> false});await kept.session();await kept.shutdown();console.log(kept.closed)})().catch(e=>{console.error(e);process.exitCode=1})`;
@@ -503,9 +500,43 @@ test('tool hooks refuse unsupported agents, exceptions and malformed or late dec
   await assert.rejects(agent(t, { hooks }), e => e.code === 'Unsupported');
   const a = await agent(t, { args: [path.join(path.dirname(fixture), 'tool_agent.py')], hooks, hookTimeoutMs: 150 });
   const session = await a.session();
-  for (const text of ['invalid', 'error', 'missing', 'typo', 'slow']) {
+  for (const text of ['invalid', 'error', 'missing', 'typo', 'slow', 'stale']) {
     assert.match((await session.prompt(text)).text, /^denied:Tool hook failed/);
   }
   assert.equal((await session.prompt('bad-output')).text, 'stopped');
   assert.equal((await session.prompt('next')).text, 'echo:next');
+});
+
+test('Codex app-server supports approval, settings, steering, cancellation and resume',
+  { skip: process.platform === 'win32' }, async t => {
+    const a = await Agent.codex({ executable: path.join(path.dirname(fixture), 'native.py'),
+      offline: true, env: { NATIVE_FIXTURE: 'codex' }, onPermission: () => true });
+    t.after(() => a.shutdown());
+    const session = await a.session();
+    assert.equal(session.models.current, 'one');
+    await session.setThinkingEffort('high');
+    assert.equal(session.settings.thinkingEffort.current, 'high');
+    assert.equal((await session.prompt('permission')).text, 'allowed');
+    const turn = await session.start('wait', { collectTools: true });
+    await waitFor(turn, e => e.update?.sessionUpdate === 'tool_call');
+    await turn.steer('injected');
+    assert.equal((await collect(turn)).text, 'injected');
+    assert.equal(turn.toolCalls[0].kind, 'execute');
+    const next = await session.start('wait');
+    await turn.cancel();
+    await waitFor(next, e => e.update?.sessionUpdate === 'tool_call');
+    await next.cancel();
+    assert.equal((await next.result()).status, 'cancelled');
+    await session.close();
+    const restored = await a.resume(session.id);
+    assert.equal((await restored.prompt('again')).text, 'again');
+  });
+
+test('setting confirmation can arrive on either side of the response', async t => {
+  for (const timing of ['before', 'after']) {
+    const a = await agent(t, { env: { ACP_TEST_SETTINGS: '1', ACP_TEST_CONFIG_NOTIFY: timing } });
+    const session = await a.session();
+    await session.setModel('two');
+    assert.equal(session.models.current, 'two');
+  }
 });

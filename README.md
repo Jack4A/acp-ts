@@ -1,19 +1,18 @@
 # acp-ts
 
-Async JavaScript/TypeScript SDK for local coding agents, powered by the shared [`acp-rs`](https://github.com/Jack4A/acp-rs) Rust core. Supports Codex, Claude Code, OpenCode, Gemini, Qwen, Kimi, Copilot, Cursor and custom ACP stdio agents.
+Async JavaScript/TypeScript SDK for local coding agents. Supports Codex, Claude Code, OpenCode, Gemini, Qwen, Kimi, Copilot, Cursor and custom ACP stdio agents.
 
-The intended npm name is **`@jack4a/acp-ts`**. It exports an in-process Node-API addon, ESM and CommonJS entry points, and TypeScript declarations. There is no CLI downloader, postinstall script or external ACP adapter. This repository contains the JavaScript/TypeScript and Node-API layers.
+`@jack4a/acp-ts` implements process management, ACP, sessions and hooks in TypeScript using Node.js APIs. The npm archive ships JavaScript, ESM and CommonJS entry points, and TypeScript declarations. It needs no Rust toolchain, platform addon or sibling SDK.
 
 > **npm publication is pending.** Use the source installation below for now;
 > `npm install @jack4a/acp-ts` does not work until the package is published.
 
 ## Source installation
 
-Requirements: Rust 1.88+ and Node.js 22.19+. Cargo fetches the pinned Rust core from GitHub. You can build this repository on its own.
+Use Node.js 22.19 or newer and npm.
 
 ```sh
-git clone https://github.com/Jack4A/acp-ts.git
-cd acp-ts
+# From this checkout
 npm ci --ignore-scripts
 npm run build
 
@@ -22,7 +21,7 @@ cd /path/to/your-app
 npm install /path/to/acp-ts
 ```
 
-Published archives are intended to contain prebuilt addons for macOS and glibc Linux on x64/arm64. Agent authentication and provider configuration remain native.
+The SDK launches local agents over stdio. Codex uses its app-server protocol. Claude uses the official Claude Agent SDK through the bundled bridge. Other ACP agents run directly. The SDK can prepare missing launchers on first use. Set `offline: true` to restrict setup to installed and cached tools.
 
 ## Usage
 
@@ -47,7 +46,7 @@ try {
 }
 ```
 
-Replace `Agent.codex()` with `Agent.claude()`, `opencode()`, `gemini()`, `qwen()`, `kimi()`, `copilot()` or `cursor()` as needed. The native Agent must be installed and logged in or have a provider configured.
+Replace `Agent.codex()` with `Agent.claude()`, `opencode()`, `gemini()`, `qwen()`, `kimi()`, `copilot()` or `cursor()` as needed. Configure authentication or a provider in the selected agent before using a live model.
 
 See the [online guide](https://jack4a.github.io/acp-rs/) for multi-turn sessions, streaming, resume, permissions, queues, cancellation, settings and custom provider registration.
 
@@ -171,19 +170,19 @@ is independent of this queue.
 ## Development checks
 
 ```sh
-npm run build:debug
+npm ci --ignore-scripts
 npm test
 npm run typecheck
 npm pack --dry-run
 ```
 
-`npm run build` creates an optimized addon at `npm/native/<platform>-<architecture>/acp_rs.node`. Local packages contain the host addon; the release workflow assembles all supported targets. The deterministic tests use `tests/support/agent.py` and do not call real models. Opt-in real-agent checks are in `npm/verify-real.mjs` and `npm/verify-controls.mjs`.
+`npm run build` compiles `src/*.cts` into `npm/runtime/*.cjs`. The test suite uses Python 3 subprocess fixtures. To verify the Claude bridge against a loopback Messages API, first cache the official SDK and run `node scripts/verify-claude-hooks.mjs`. Live model checks in `npm/verify-real.mjs` and `npm/verify-controls.mjs` are opt-in.
 
 ## Documentation
 
 - [Online SDK guide](https://jack4a.github.io/acp-rs/)
 - [Complete Markdown guide](https://github.com/Jack4A/acp-rs/blob/main/docs/sdk-guide.md)
 - [Node SDK notes](https://github.com/Jack4A/acp-rs/blob/main/docs/node-sdk.md)
-- [Rust core](https://github.com/Jack4A/acp-rs) and [Python SDK](https://github.com/Jack4A/acp-py)
+- [Rust SDK](https://github.com/Jack4A/acp-rs) and [Python SDK](https://github.com/Jack4A/acp-py)
 
 Licensed under MIT OR Apache-2.0.
