@@ -2,6 +2,7 @@ import { Agent, SdkError, type Event, type Interaction, type Reply } from '@jack
 
 async function example() {
   const agent = await Agent.codex({
+    hooks: { toolFinished(tool) { console.log(tool.name, tool.status, tool.durationMs); } },
     thinkingEffort: 'high',
     approvalMode: 'ask',
     onPermission: async (request, context) => {
@@ -13,9 +14,13 @@ async function example() {
   });
   try {
     const session = await agent.session({ cwd: '.', queueCapacity: 8 });
-    const reply: Reply = await session.prompt('Explain the project.');
+    const reply: Reply = await session.prompt('Explain the project.', { collectTools: true });
     console.log(reply.text);
     const turn = await session.start([{ type: 'text', text: 'Inspect the code.' }]);
+    // @ts-expect-error only turns can be queued
+    if (session.state.status === 'queued') return;
+    // @ts-expect-error only sessions can be idle
+    if (turn.state.status === 'idle') return;
     for await (const event of turn) {
       const typed: Event = event;
       if (typed.text) console.log(typed.text);

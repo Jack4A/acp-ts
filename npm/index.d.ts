@@ -34,7 +34,28 @@ export interface ProviderOptions {
   apiKeyEnv?: string;
   apiKey?: string;
 }
+export interface ToolRecord {
+  sessionId: string;
+  turnId: string;
+  toolCallId: string;
+  name: string | null;
+  title: string | null;
+  kind: string | null;
+  status: string | null;
+  input: unknown;
+  output: unknown;
+  content: unknown[];
+  durationMs: number | null;
+}
+export interface HookStats { dropped: number; timedOut: number; failed: number }
+export interface Hooks {
+  toolStarted?: (tool: ToolRecord) => MaybePromise<void>;
+  toolFinished?: (tool: ToolRecord) => MaybePromise<void>;
+}
 export interface SpawnOptions {
+  hooks?: Hooks;
+  hookTimeoutMs?: number;
+  hookCapacity?: number;
   agent?: AgentKind;
   executable?: string;
   args?: string[];
@@ -57,12 +78,16 @@ export interface Capabilities { resume: boolean; history: boolean; steer: boolea
 export interface InitializeInfo { protocolVersion: number; agentInfo?: { name: string; version?: string }; agentCapabilities: JsonObject; [key: string]: unknown }
 export interface AuthMethod { id: string; name: string; description?: string; type?: string; [key: string]: unknown }
 export interface AuthenticationState { status: 'unverified' | 'required' | 'authenticating' | 'authenticated' | 'failed' | 'closed'; methodId?: string; error?: unknown }
+export type SessionStatus = 'idle' | 'running' | 'waiting' | 'compacting' | 'cancelling' | 'updating' | 'closing' | 'closed';
+export type TurnStatus = 'queued' | 'submitted' | 'waiting' | 'compacting' | 'cancelling' | 'disconnected' | 'finished';
 export interface State { status: string; turnId?: string; interactions?: number }
+export interface SessionState extends State { status: SessionStatus }
+export interface TurnState extends State { status: TurnStatus }
 export interface Setting { id: string; current: string; options: { id: string; name: string; description?: string | null }[] }
 export interface SessionSettings { model: Setting | null; thinkingEffort: Setting | null; mode: Setting | null; approvalMode: Setting | null }
 export interface ModelList { current: string; models: { id: string; name: string; description?: string | null; group?: string | null }[] }
 export interface PromptResponse { stopReason: string; [key: string]: unknown }
-export interface Reply { text: string; stopReason: string; response: PromptResponse }
+export interface Reply { hookStats: HookStats; toolCalls: ToolRecord[]; text: string; stopReason: string; response: PromptResponse }
 export type TurnOutcome = { status: 'completed' | 'cancelled'; stopReason: string; response: PromptResponse } | { status: 'not_started'; reason: string };
 export interface InteractionEvent { type: 'requested' | 'resolved' | 'complete'; interaction?: Interaction; resolution?: unknown; data?: unknown }
 export interface Event {
@@ -114,7 +139,7 @@ export class Agent implements AsyncDisposable {
 export class Session implements AsyncDisposable {
   private constructor();
   readonly id: string;
-  readonly state: State;
+  readonly state: SessionState;
   readonly settings: SessionSettings;
   readonly models: ModelList;
   readonly usage: JsonObject | null;
@@ -122,7 +147,7 @@ export class Session implements AsyncDisposable {
   readonly commands: { name: string; description: string; [key: string]: unknown }[];
   readonly queue: string[];
   readonly pendingInteractions: Interaction[];
-  prompt(input: Input): Promise<Reply>;
+  prompt(input: Input, options?: { collectTools?: boolean }): Promise<Reply>;
   start(input: Input): Promise<Turn>;
   enqueue(input: Input): Promise<Turn>;
   compact(): Promise<Turn>;
@@ -141,7 +166,8 @@ export class Session implements AsyncDisposable {
 export class Turn implements AsyncIterableIterator<Event> {
   private constructor();
   readonly id: string;
-  readonly state: State;
+  readonly state: TurnState;
+  readonly hookStats: HookStats;
   result(): Promise<TurnOutcome>;
   steer(input: string): Promise<JsonObject>;
   cancel(): Promise<void>;

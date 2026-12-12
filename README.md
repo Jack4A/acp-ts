@@ -2,14 +2,14 @@
 
 Async JavaScript/TypeScript SDK for local coding agents, powered by the shared [`acp-rs`](https://github.com/Jack4A/acp-rs) Rust core. Supports Codex, Claude Code, OpenCode, Gemini, Qwen, Kimi, Copilot, Cursor and custom ACP stdio agents.
 
-The intended npm name is **`@jack4a/acp-ts`**. It exports an in-process Node-API addon, ESM and CommonJS entry points, and TypeScript declarations. There is no CLI downloader, postinstall script or external ACP adapter. The Rust core is pinned to an explicit commit in `Cargo.toml`; this repository contains only the JavaScript/TypeScript and Node-API layers.
+The intended npm name is **`@jack4a/acp-ts`**. It exports an in-process Node-API addon, ESM and CommonJS entry points, and TypeScript declarations. There is no CLI downloader, postinstall script or external ACP adapter. This repository contains the JavaScript/TypeScript and Node-API layers.
 
 > **npm publication is pending.** Use the source installation below for now;
 > `npm install @jack4a/acp-ts` does not work until the package is published.
 
 ## Source installation
 
-Requirements: Rust 1.88+ and Node.js 22.19+. Building from source fetches the pinned Rust core and common binding crate from `Jack4A/acp-rs`.
+Requirements: Rust 1.88+ and Node.js 22.19+. Cargo fetches the pinned Rust core from GitHub. You can build this repository on its own.
 
 ```sh
 git clone https://github.com/Jack4A/acp-ts.git
@@ -50,6 +50,55 @@ try {
 Replace `Agent.codex()` with `Agent.claude()`, `opencode()`, `gemini()`, `qwen()`, `kimi()`, `copilot()` or `cursor()` as needed. The native Agent must be installed and logged in or have a provider configured.
 
 See the [online guide](https://jack4a.github.io/acp-rs/) for multi-turn sessions, streaming, resume, permissions, queues, cancellation, settings and custom provider registration.
+
+## Tool observers and history
+
+Run `node --experimental-strip-types examples/tool_hooks.mts` from this checkout after building the SDK. The local fixture
+starts Read and Search, then finishes Search first with a simulated failure.
+Use `node --experimental-strip-types examples/tool_hooks.mts codex` to try a configured Codex agent in the current directory.
+
+```ts
+import { Agent } from '@jack4a/acp-ts';
+
+const agent = await Agent.codex({
+  hooks: {
+    toolStarted(tool) { console.log(tool.toolCallId, tool.name); },
+    async toolFinished(tool) { console.log(tool.status, tool.durationMs); },
+  },
+});
+try {
+  const session = await agent.session();
+  const reply = await session.prompt('Inspect the project', { collectTools: true });
+  console.log(reply.toolCalls);
+} finally {
+  await agent.shutdown();
+}
+```
+
+Both string and block prompts accept `collectTools`. It defaults to false and
+leaves `reply.toolCalls` empty. Collection also works without hooks.
+
+`name` uses the agent's tool name when available and falls back to the display
+`title`. A later title change preserves an explicit name. Missing or null
+updates retain prior input, output and content. An empty content array clears
+previous content.
+
+Records follow first appearance within a turn. The SDK merges updates by tool
+call ID. Agents may omit inputs, outputs, or even entire calls. Check `content`
+for structured results such as file diffs. Duration measures the observed
+interval. Only a reported `completed` or `failed` status fires the finish hook.
+These callbacks observe activity and cannot authorize or block execution.
+
+Callbacks run in order per turn. The default timeout is 5000 ms per callback
+and the queue holds 256 events. Pass `hookTimeoutMs: 1000, hookCapacity: 64` alongside `hooks` when starting the agent.
+Both values must be positive integers. Once a turn ends, queued callbacks
+share a single timeout budget. Host code already running may continue.
+
+Read `reply.hookStats` or `turn.hookStats` after completion, even with history disabled.
+`dropped` counts events skipped when the queue fills or the drain deadline
+expires. `timedOut` counts callbacks exceeding their budget and `failed` counts
+reported callback errors. These counters reset per turn. Opt-in history
+is independent of this queue.
 
 ## Development checks
 

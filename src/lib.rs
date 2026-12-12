@@ -28,8 +28,23 @@ type InteractionCallback =
 pub async fn spawn_agent(
     options: Value,
     callback: Option<InteractionCallback>,
+    tool_callback: Option<InteractionCallback>,
 ) -> napi::Result<NativeAgent> {
     let mut builder = common::builder(options).map_err(sdk_error)?;
+    if let Some(callback) = tool_callback {
+        let callback = Arc::new(callback);
+        builder = builder.on_tool_fallible(move |event| {
+            let callback = callback.clone();
+            async move {
+                let result = async { callback.call_async(value(event)?).await?.await }.await;
+                if let Err(error) = result {
+                    eprintln!("acp-ts: tool observer failed: {}", error.reason);
+                    return Err(());
+                }
+                Ok(())
+            }
+        });
+    }
     if let Some(callback) = callback {
         let callback = Arc::new(callback);
         builder = builder.on_interaction(move |request| {
@@ -90,9 +105,7 @@ impl NativeAgent {
     }
     #[napi]
     pub fn snapshot(&self) -> napi::Result<Value> {
-        Ok(
-            json!({"info":self.inner.info(),"capabilities":self.inner.capabilities(),"authentication":self.inner.authentication(),"authMethods":self.inner.auth_methods(),"pendingInteractions":self.inner.pending_interactions(),"closed":self.inner.is_closed()}),
-        )
+        Ok(common::agent_snapshot(&self.inner))
     }
     #[napi]
     pub fn stderr(&self) -> String {
@@ -157,19 +170,22 @@ impl NativeSession {
     }
     #[napi]
     pub fn snapshot(&self) -> napi::Result<Value> {
-        Ok(
-            json!({"state":self.inner.state(),"settings":self.inner.settings(),"usage":self.inner.usage(),"plan":self.inner.plan(),"commands":self.inner.commands(),"pendingInteractions":self.inner.pending_interactions(),"queue":self.inner.queue().iter().map(u64::to_string).collect::<Vec<_>>()}),
-        )
+        Ok(common::session_snapshot(&self.inner))
     }
     #[napi]
     pub fn models(&self) -> napi::Result<Value> {
         value(self.inner.models().map_err(sdk_error)?)
     }
     #[napi]
-    pub async fn prompt(&self, input: String) -> napi::Result<Value> {
-        let reply = self.inner.prompt(input).await.map_err(sdk_error)?;
+    pub async fn prompt(&self, input: String, collect_tools: bool) -> napi::Result<Value> {
+        let reply = if collect_tools {
+            self.inner.prompt_with_tools(input).await
+        } else {
+            self.inner.prompt(input).await
+        }
+        .map_err(sdk_error)?;
         Ok(
-            json!({"text":reply.text,"stopReason":reply.response.stop_reason,"response":reply.response}),
+            json!({"text":reply.text,"stopReason":reply.response.stop_reason,"response":reply.response,"toolCalls":reply.tool_calls,"hookStats":reply.hook_stats}),
         )
     }
     #[napi]
@@ -183,11 +199,18 @@ impl NativeSession {
         Ok(NativeTurn::new(turn))
     }
     #[napi]
-    pub async fn start_blocks(&self, input: Value, queue: bool) -> napi::Result<NativeTurn> {
+    pub async fn start_blocks(
+        &self,
+        input: Value,
+        queue: bool,
+        collect_tools: bool,
+    ) -> napi::Result<NativeTurn> {
         let blocks: Vec<ContentBlock> = serde_json::from_value(input)
             .map_err(|e| sdk_error(acp_rs::Error::InvalidConfig(e.to_string())))?;
         let turn = if queue {
             self.inner.enqueue_blocks(blocks).await
+        } else if collect_tools {
+            self.inner.start_blocks_with_tools(blocks).await
         } else {
             self.inner.start_blocks(blocks).await
         }
@@ -269,6 +292,14 @@ impl NativeTurn {
     #[napi]
     pub fn state(&self) -> napi::Result<Value> {
         value(self.control.state())
+    }
+    #[napi]
+    pub fn hook_stats(&self) -> napi::Result<Value> {
+        value(self.control.hook_stats())
+    }
+    #[napi]
+    pub fn tool_calls(&self) -> napi::Result<Value> {
+        value(self.control.tool_calls())
     }
     #[napi]
     pub async fn result(&self) -> napi::Result<Value> {

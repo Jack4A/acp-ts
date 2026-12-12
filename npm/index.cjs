@@ -70,7 +70,28 @@ function sessionOptions(input) {
 class Agent {
   constructor(handle) { this._native = handle; }
   static async spawn(options) {
-    const { onInteraction, onPermission, onQuestion, ...config } = options;
+    const { onInteraction, onPermission, onQuestion, hooks, ...config } = options;
+    if (hooks != null) {
+      if (typeof hooks !== 'object' || Array.isArray(hooks)) {
+        throw new TypeError('hooks must be an object');
+      }
+      const names = ['toolStarted', 'toolFinished'];
+      // Hook instances can carry state alongside their prototype methods.
+      if (!names.some(name => name in hooks)) {
+        const [unknown] = Object.keys(hooks);
+        if (unknown !== undefined) throw new TypeError(`Unknown tool hook: ${unknown}`);
+      }
+      for (const name of names) {
+        if (hooks[name] !== undefined && typeof hooks[name] !== 'function') {
+          throw new TypeError(`${name} must be a function`);
+        }
+      }
+    }
+    const observe = hooks ? async ({ phase, tool }) => {
+      if (phase === 'started') await hooks.toolStarted?.(tool);
+      if (phase === 'finished') await hooks.toolFinished?.(tool);
+      return null;
+    } : undefined;
     for (const handler of [onInteraction, onPermission, onQuestion]) {
       if (handler != null && typeof handler !== 'function') throw new TypeError('Interaction handlers must be functions');
     }
@@ -79,7 +100,7 @@ class Agent {
       if (item.type === 'permission') return onPermission ? await onPermission(item.request, item) : 'reject-once';
       return onQuestion ? await onQuestion(item.request, item) : { action: 'cancel' };
     } : undefined;
-    return new Agent(await call(() => binding().spawnAgent(config, callback)));
+    return new Agent(await call(() => binding().spawnAgent(config, callback, observe)));
   }
   static codex(options = {}) { return Agent.spawn({ ...options, agent: 'codex' }); }
   static claude(options = {}) { return Agent.spawn({ ...options, agent: 'claude' }); }
@@ -124,23 +145,32 @@ class Session {
   get commands() { return call(() => this._native.get('commands')) ?? []; }
   get queue() { return call(() => this._native.get('queue')); }
   get pendingInteractions() { return call(() => this._native.get('pendingInteractions')).map(request); }
-  async prompt(input) {
-    if (typeof input === 'string') return call(() => this._native.prompt(input));
-    const turn = await this.start(input);
+  async prompt(input, { collectTools = false } = {}) {
+    if (typeof input === 'string') return call(() => this._native.prompt(input, collectTools));
+    const turn = await this._start(input, false, collectTools);
     let text = '';
     try {
-      for await (const event of turn) if (event.text) text += event.text;
+      // Only prompt owns this turn. Consume one native batch per await.
+      for (;;) {
+        const batch = await call(() => turn._native.nextEvents());
+        if (!batch.length) break;
+        for (const event of batch) {
+          if (event.text) text += event.text;
+        }
+        if (batch.at(-1).type === 'finished') break;
+      }
       const result = await turn.result();
       if (result.status === 'not_started') throw new SdkError(result.reason, 'NotStarted');
-      return { text, stopReason: result.stopReason, response: result.response };
+      const toolCalls = collectTools ? call(() => turn._native.toolCalls()) : [];
+      return { text, stopReason: result.stopReason, response: result.response, toolCalls, hookStats: turn.hookStats };
     } catch (error) {
       await turn.cancel().catch(() => {});
       throw error;
     }
   }
-  async _start(input, queue) {
+  async _start(input, queue, collectTools = false) {
     const handle = await call(() => typeof input === 'string'
-      ? this._native.start(input, queue) : this._native.startBlocks(input, queue));
+      ? this._native.start(input, queue) : this._native.startBlocks(input, queue, collectTools));
     return new Turn(handle);
   }
   start(input) { return this._start(input, false); }
@@ -166,6 +196,7 @@ class Turn {
   }
   get id() { return this._native.id(); }
   get state() { return state(call(() => this._native.state())); }
+  get hookStats() { return call(() => this._native.hookStats()); }
   result() { return call(() => this._native.result()); }
   steer(text) { return call(() => this._native.steer(text)); }
   cancel() { return call(() => this._native.cancel()); }

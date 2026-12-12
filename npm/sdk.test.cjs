@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { Agent, SdkError } = require('./index.cjs');
+const { Agent, Session, SdkError } = require('./index.cjs');
 const fixture = path.resolve(__dirname, '../tests/support/agent.py');
 
 async function agent(t, options = {}) {
@@ -31,6 +31,29 @@ async function collect(turn) {
   for await (const e of turn) { if (e.text) text += e.text; events.push(e); }
   return { text, events, result: await turn.result() };
 }
+
+test('block prompt reads batches through finished and cancels on read failure', async () => {
+  const batches = [
+    [{ type: 'text', text: 'a' }, { type: 'thought', thought: 'private' }],
+    [{ type: 'text', text: 'b' }, { type: 'finished' }],
+  ];
+  let cancelled = 0;
+  const handle = {
+    async nextEvents() {
+      if (!batches.length) throw new Error('lagged');
+      return batches.shift();
+    },
+    async result() { return { status: 'completed', stopReason: 'end_turn', response: {} }; },
+    hookStats() { return { failed: 0, timedOut: 0, dropped: 0 }; },
+    async cancel() { cancelled++; },
+  };
+  const session = new Session({ startBlocks: async () => handle });
+  const input = [{ type: 'text', text: 'hello' }];
+  assert.equal((await session.prompt(input)).text, 'ab');
+  assert.equal(cancelled, 0);
+  await assert.rejects(session.prompt(input), /lagged/);
+  assert.equal(cancelled, 1);
+});
 
 test('ESM and CommonJS expose the same SDK and reject invalid options explicitly', async () => {
   const esm = await import('./index.mjs');
@@ -226,4 +249,110 @@ test('shutdown reaps native process; retaining JS objects does not keep a closed
   assert.equal(run.stdout.trim(), 'true');
   const pid = Number(await fs.readFile(pidFile, 'utf8'));
   assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH');
+});
+
+test('tool hook configuration errors surface before spawning', async () => {
+  await assert.rejects(Agent.codex({ hooks: 'oops' }), /hooks must be an object/);
+  await assert.rejects(Agent.codex({ hooks: { toolFinshed() {} } }), /Unknown tool hook: toolFinshed/);
+  await assert.rejects(Agent.codex({ hooks: { toolStarted: 1 } }), /toolStarted must be a function/);
+});
+
+test('tool hooks and opt-in history preserve order across string and block prompts', async t => {
+  const seen = [];
+  const a = await agent(t, { hooks: {
+    toolStarted(tool) { seen.push(['start', tool.toolCallId]); },
+    async toolFinished(tool) { seen.push(['finish', tool.toolCallId]); },
+  } });
+  const session = await a.session();
+  for (const input of ['tools', [{ type: 'text', text: 'tools' }]]) {
+    seen.length = 0;
+    const reply = await session.prompt(input, { collectTools: true });
+    assert.equal(reply.text, 'done');
+    assert.deepEqual(seen, [['start', 'a'], ['start', 'b'], ['finish', 'b'], ['finish', 'a']]);
+    assert.equal(reply.toolCalls.length, 2);
+    const [first, second] = reply.toolCalls;
+    assert.equal(first.name, 'read_file');
+    assert.equal(first.title, 'Reading x');
+    assert.deepEqual(first.content, []);
+    assert.equal(first.sessionId, session.id);
+    assert.deepEqual(first.input, { path: 'x' });
+    assert.deepEqual(first.output, { value: 42 });
+    assert.ok(Number.isInteger(first.durationMs));
+    assert.equal(second.status, 'failed');
+  }
+  assert.deepEqual((await session.prompt('tools')).toolCalls, []);
+  seen.length = 0;
+  const turn = await session.start('metadata');
+  await turn.result();
+  assert.deepEqual(seen, [['start', 'inspect'], ['finish', 'inspect']]);
+});
+
+test('rejected hooks cannot mutate history or skip later tool events', async t => {
+  const finished = [];
+  const a = await agent(t, { hooks: {
+    async toolStarted(tool) {
+      if (tool.toolCallId === 'a') {
+        tool.input.path = 'changed by callback';
+        throw new Error('observer failed');
+      }
+    },
+    toolFinished(tool) { finished.push(tool.toolCallId); },
+  } });
+  const session = await a.session();
+  const reply = await session.prompt('tools', { collectTools: true });
+  assert.equal(reply.text, 'done');
+  assert.deepEqual(finished, ['b', 'a']);
+  assert.deepEqual(reply.hookStats, { failed: 1, dropped: 0, timedOut: 0 });
+  assert.deepEqual(reply.toolCalls[0].input, { path: 'x' });
+  assert.deepEqual((await session.prompt('next', { collectTools: true })).toolCalls, []);
+});
+
+test('hook limits apply to block prompts and streaming stats reset per turn', async t => {
+  for (const options of [{ hookCapacity: 0 }, { hookTimeoutMs: 0 }]) {
+    await assert.rejects(agent(t, options), /positive/);
+  }
+  const slow = () => new Promise(() => {});
+  const a = await agent(t, { hookCapacity: 1, hookTimeoutMs: 40,
+    hooks: { toolStarted: slow, toolFinished: slow } });
+  const session = await a.session();
+  const reply = await session.prompt([{ type: 'text', text: 'tools' }], { collectTools: true });
+  const { timedOut, dropped } = reply.hookStats;
+  assert.ok(timedOut >= 1);
+  assert.equal(timedOut + dropped, 4);
+  assert.equal(reply.toolCalls.length, 2);
+  const turn = await session.start('next');
+  await turn.result();
+  assert.deepEqual(turn.hookStats, { failed: 0, dropped: 0, timedOut: 0 });
+});
+
+test('identical tool IDs remain independent in overlapping sessions', async t => {
+  const a = await agent(t);
+  const [left, right] = await Promise.all([a.session(), a.session()]);
+  const [first, second] = await Promise.all([
+    left.prompt('tools', { collectTools: true }),
+    right.prompt([{ type: 'text', text: 'tools' }], { collectTools: true }),
+  ]);
+  for (const [session, reply] of [[left, first], [right, second]]) {
+    assert.deepEqual(reply.toolCalls.map(call => call.toolCallId), ['a', 'b']);
+    assert.ok(reply.toolCalls.every(call => call.sessionId === session.id));
+  }
+});
+
+test('cancel does not invent a finish or emit hooks for aborted queued turns', async t => {
+  const seen = [];
+  const a = await agent(t, { hooks: {
+    toolStarted(tool) { seen.push(['start', tool.turnId, tool.toolCallId]); },
+    toolFinished(tool) { seen.push(['finish', tool.turnId, tool.toolCallId]); },
+  } });
+  const session = await a.session();
+  const active = await session.start('wait');
+  await waitFor(active, event => event.update?.sessionUpdate === 'tool_call');
+  const queued = await session.enqueue('tools');
+  await active.cancel();
+  assert.equal((await active.result()).status, 'cancelled');
+  assert.equal((await queued.result()).status, 'not_started');
+  assert.deepEqual(seen, [['start', active.id, 'wait']]);
+  const reply = await session.prompt('metadata', { collectTools: true });
+  assert.equal(reply.toolCalls[0].content[0].type, 'diff');
+  assert.deepEqual(seen.at(-1), ['finish', reply.toolCalls[0].turnId, 'inspect']);
 });
