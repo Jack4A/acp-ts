@@ -16,7 +16,8 @@ async function example() {
     const session = await agent.session({ cwd: '.', queueCapacity: 8 });
     const reply: Reply = await session.prompt('Explain the project.', { collectTools: true });
     console.log(reply.text);
-    const turn = await session.start([{ type: 'text', text: 'Inspect the code.' }]);
+    const turn = await session.start([{ type: 'text', text: 'Inspect the code.' }], { collectTools: true });
+    console.log(turn.toolCalls);
     // @ts-expect-error only turns can be queued
     if (session.state.status === 'queued') return;
     // @ts-expect-error only sessions can be idle

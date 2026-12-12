@@ -29,8 +29,24 @@ pub async fn spawn_agent(
     options: Value,
     callback: Option<InteractionCallback>,
     tool_callback: Option<InteractionCallback>,
+    prompt_callback: Option<InteractionCallback>,
 ) -> napi::Result<NativeAgent> {
     let mut builder = common::builder(options).map_err(sdk_error)?;
+    if let Some(callback) = prompt_callback {
+        let callback = Arc::new(callback);
+        builder = builder.before_prompt(move |blocks| {
+            let callback = callback.clone();
+            async move {
+                let answer = callback
+                    .call_async(common::value(blocks)?)
+                    .await
+                    .map_err(|_| acp_rs::Error::PromptRejected)?
+                    .await
+                    .map_err(|_| acp_rs::Error::PromptRejected)?;
+                common::filter_result(answer)
+            }
+        });
+    }
     if let Some(callback) = tool_callback {
         let callback = Arc::new(callback);
         builder = builder.on_tool_fallible(move |event| {
@@ -94,11 +110,29 @@ pub async fn install_agent(name: String, offline: bool) -> napi::Result<Value> {
 }
 
 #[napi]
+pub struct NativeLifecycle {
+    events: Mutex<acp_rs::LifecycleEvents>,
+}
+#[napi]
+impl NativeLifecycle {
+    #[napi]
+    pub async fn next_event(&self) -> napi::Result<Value> {
+        value(self.events.lock().await.next().await.map_err(sdk_error)?)
+    }
+}
+
+#[napi]
 pub struct NativeAgent {
     inner: Agent,
 }
 #[napi]
 impl NativeAgent {
+    #[napi]
+    pub fn lifecycle(&self) -> NativeLifecycle {
+        NativeLifecycle {
+            events: Mutex::new(self.inner.lifecycle()),
+        }
+    }
     #[napi]
     pub fn get(&self, field: String) -> napi::Result<Value> {
         common::agent_field(&self.inner, &field).map_err(sdk_error)
@@ -189,8 +223,17 @@ impl NativeSession {
         )
     }
     #[napi]
-    pub async fn start(&self, input: String, queue: bool) -> napi::Result<NativeTurn> {
-        let turn = if queue {
+    pub async fn start(
+        &self,
+        input: String,
+        queue: bool,
+        collect_tools: bool,
+    ) -> napi::Result<NativeTurn> {
+        let turn = if queue && collect_tools {
+            self.inner.enqueue_with_tools(input).await
+        } else if collect_tools {
+            self.inner.start_with_tools(input).await
+        } else if queue {
             self.inner.enqueue(input).await
         } else {
             self.inner.start(input).await
@@ -207,7 +250,9 @@ impl NativeSession {
     ) -> napi::Result<NativeTurn> {
         let blocks: Vec<ContentBlock> = serde_json::from_value(input)
             .map_err(|e| sdk_error(acp_rs::Error::InvalidConfig(e.to_string())))?;
-        let turn = if queue {
+        let turn = if queue && collect_tools {
+            self.inner.enqueue_blocks_with_tools(blocks).await
+        } else if queue {
             self.inner.enqueue_blocks(blocks).await
         } else if collect_tools {
             self.inner.start_blocks_with_tools(blocks).await

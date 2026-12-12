@@ -83,6 +83,32 @@ leaves `reply.toolCalls` empty. Collection also works without hooks.
 updates retain prior input, output and content. An empty content array clears
 previous content.
 
+Use `session.start(input, { collectTools: true })` or
+`session.enqueue(input, { collectTools: true })`. Read `turn.toolCalls` after
+`await turn.result()`. Plain hook objects accept `toolStarted`, `toolFinished`
+and `beforePrompt`. The filter receives blocks for prompts, queued inputs,
+commands and steering. Return a string or blocks to proceed, or `null` to
+reject. Queued inputs are filtered once. A filter alone enables no tool observers.
+
+For multiple observers, register them on a `ToolHooks` instance before spawning.
+`hooks.on('finished', handler, { name: 'read_file' })` returns an unsubscribe
+function. Observers run in registration order. Use `workerHook(moduleURL)` for
+blocking work in a worker thread. The module must default-export a function.
+
+`maxToolCalls` (1024) and `maxToolBytes` (4 MiB) bound tool history and
+callback data per turn. `hookStats.skippedUpdates` counts notifications beyond
+the ID limit. `truncated` marks omitted fields. `redactTools: true` hides
+titles, arguments, output and content in hooks and history. Explicit names,
+IDs and raw ACP events remain visible.
+
+`agent.lifecycle()` subscribes immediately. Each subscription starts with
+`agent_ready` on a live connection, observes future session and turn changes,
+and ends with `agent_closed`. Read it concurrently with prompts. A slow reader
+can miss events beyond the 256-event buffer and receives a `Lagged` error.
+For capability checks, `toolEvents`, `toolResults` and `usage` are unknown until observed on the
+connection, including replay. Tool results include structured content or raw
+output. Observation never grants permission to veto execution.
+
 Records follow first appearance within a turn. The SDK merges updates by tool
 call ID. Agents may omit inputs, outputs, or even entire calls. Check `content`
 for structured results such as file diffs. Duration measures the observed

@@ -6,7 +6,7 @@ const manifest = require('../package.json');
 const rust = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8').match(/^version = "([^"]+)"/m)[1];
 if (manifest.name !== '@jack4a/acp-ts' || manifest.version !== rust) throw new Error('Native crate and npm package versions must match');
 if (manifest.bin || manifest.scripts.postinstall) throw new Error('The npm SDK must not be a CLI installer');
-for (const file of ['npm/index.cjs', 'npm/index.mjs', 'npm/index.d.ts', 'npm/THIRD-PARTY-NOTICES.txt']) {
+for (const file of ['npm/tool-worker.cjs', 'npm/index.cjs', 'npm/index.mjs', 'npm/index.d.ts', 'npm/THIRD-PARTY-NOTICES.txt']) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Missing ${file}`);
 }
 const targets = process.argv.includes('--release')

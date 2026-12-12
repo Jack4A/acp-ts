@@ -44,7 +44,7 @@ test('block prompt reads batches through finished and cancels on read failure', 
       return batches.shift();
     },
     async result() { return { status: 'completed', stopReason: 'end_turn', response: {} }; },
-    hookStats() { return { failed: 0, timedOut: 0, dropped: 0 }; },
+    hookStats() { return { failed: 0, timedOut: 0, dropped: 0, skippedUpdates: 0 }; },
     async cancel() { cancelled++; },
   };
   const session = new Session({ startBlocks: async () => handle });
@@ -252,9 +252,116 @@ test('shutdown reaps native process; retaining JS objects does not keep a closed
 });
 
 test('tool hook configuration errors surface before spawning', async () => {
+  await assert.rejects(Agent.command('unused', { hooks: { toolStarted() {}, toolFinshed() {} } }), /Unknown tool hook: toolFinshed/);
   await assert.rejects(Agent.codex({ hooks: 'oops' }), /hooks must be an object/);
   await assert.rejects(Agent.codex({ hooks: { toolFinshed() {} } }), /Unknown tool hook: toolFinshed/);
   await assert.rejects(Agent.codex({ hooks: { toolStarted: 1 } }), /toolStarted must be a function/);
+});
+
+test('filters, subscriptions, removal and metadata-only snapshots', async t => {
+  const { ToolHooks } = require('./index.cjs');
+  const hooks = new ToolHooks();
+  hooks.beforePrompt = async blocks => blocks[0].text === 'deny' ? null : blocks[0].text.trim();
+  const seen = [];
+  const remove = hooks.on('finished', tool => { seen.push(tool); }, { name: 'read_file' });
+  hooks.on('finished', tool => { seen.push(tool); });
+  const session = await (await agent(t, { hooks, redactTools: true })).session();
+  await assert.rejects(session.enqueue('deny'), e => e.code === 'PromptRejected');
+  const reply = await session.prompt(' tools ', { collectTools: true });
+  assert.deepEqual(seen.map(x => x.toolCallId), ['b', 'a', 'a']);
+  for (const tool of [...seen, ...reply.toolCalls]) {
+    assert.deepEqual([tool.title, tool.input, tool.output, tool.content], [null, null, null, []]);
+  }
+  remove();
+  seen.length = 0;
+  await session.prompt('tools');
+  assert.equal(seen.length, 2);
+});
+
+test('prompt-only filters guard steering without enabling tool delivery', async t => {
+  const { ToolHooks } = require('./index.cjs');
+  for (const hooks of [{}, new ToolHooks()]) {
+    hooks.beforePrompt = blocks => blocks[0].text === 'deny' ? null : blocks[0].text.trim();
+    const session = await (await agent(t, { hooks, hookCapacity: 1, maxToolCalls: 0 })).session();
+    assert.equal((await session.prompt('tools')).hookStats.skippedUpdates, 0);
+    assert.equal((await session.prompt('tools', { collectTools: true })).hookStats.skippedUpdates, 6);
+    const turn = await session.start('wait');
+    await waitFor(turn, e => e.update?.sessionUpdate === 'tool_call');
+    await assert.rejects(turn.steer('deny'), e => e.code === 'PromptRejected');
+    await turn.steer(' accepted ');
+    assert.equal((await collect(turn)).text, 'accepted');
+  }
+});
+
+test('limited tool history preserves terminal status', async t => {
+  const session = await (await agent(t, { maxToolCalls: 1, maxToolBytes: 2 })).session();
+  const reply = await session.prompt('tools', { collectTools: true });
+  assert.equal(reply.toolCalls.length, 1);
+  assert.equal(reply.toolCalls[0].truncated, true);
+  assert.equal(reply.toolCalls[0].status, 'completed');
+  assert.equal(reply.hookStats.skippedUpdates, 2);
+});
+
+test('worker module runs off the event loop and terminates on timeout', async () => {
+  const { workerHook } = require('./index.cjs');
+  const { pathToFileURL } = require('node:url');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tool-worker-'));
+  try {
+    const file = path.join(dir, 'observer.mjs');
+    await fs.writeFile(file, `import { isMainThread } from 'node:worker_threads';
+      export default tool => {
+        if (isMainThread || tool.name !== 'read') throw new Error('unexpected worker state');
+        if (tool.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+      };`);
+    await workerHook(pathToFileURL(file))({ name: 'read' });
+    const observe = workerHook(pathToFileURL(file), { timeoutMs: 100, concurrency: 1 });
+    const slow = observe({ name: 'read', slow: true });
+    await assert.rejects(observe({ name: 'read' }), /limit/);
+    await assert.rejects(slow, /timed out/);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('lifecycle reports usage and drains buffered events on shutdown', async t => {
+  const a = await agent(t);
+  const events = a.lifecycle();
+  assert.equal(a.capabilities.toolEvents, null);
+  assert.equal(a.capabilities.toolResults, null);
+  assert.equal(a.capabilities.usage, null);
+  assert.equal(a.capabilities.toolInterception, false);
+  const session = await a.session();
+  await session.prompt('metadata');
+  for (const key of ['toolEvents', 'toolResults', 'usage']) assert.equal(a.capabilities[key], true);
+  await session.close();
+  await a.shutdown();
+  const seen = [];
+  for await (const item of events) seen.push(item);
+  assert.deepEqual(seen.map(e => e.type), ['agent_ready', 'session_started', 'turn_started',
+    'usage_updated', 'turn_finished', 'session_closed', 'agent_closed']);
+  assert.equal(seen[3].usage.used, 53);
+  assert.equal(seen[3].turnId, seen[4].turnId);
+  assert.equal(seen[3].sessionId, session.id);
+});
+
+test('streaming and queued history returns independent snapshots', async t => {
+  const a = await agent(t);
+  const session = await a.session();
+  const first = await session.start('wait', { collectTools: true });
+  await waitFor(first, e => e.update?.sessionUpdate === 'tool_call');
+  const queued = await session.enqueue([{ type: 'text', text: 'tools' }], { collectTools: true });
+  assert.deepEqual(queued.toolCalls, []);
+  await first.steer('continue');
+  await first.result();
+  await queued.result();
+  assert.deepEqual(first.toolCalls.map(x => x.toolCallId), ['wait']);
+  assert.deepEqual(queued.toolCalls.map(x => x.toolCallId), ['a', 'b']);
+  queued.toolCalls[0].input.path = 'changed';
+  assert.equal(queued.toolCalls[0].input.path, 'x');
+  const other = await session.enqueue('tools', { collectTools: true });
+  await other.result();
+  assert.equal(other.toolCalls.length, 2);
+  const plain = await session.start('tools');
+  await plain.result();
+  assert.deepEqual(plain.toolCalls, []);
 });
 
 test('tool hooks and opt-in history preserve order across string and block prompts', async t => {
@@ -302,7 +409,7 @@ test('rejected hooks cannot mutate history or skip later tool events', async t =
   const reply = await session.prompt('tools', { collectTools: true });
   assert.equal(reply.text, 'done');
   assert.deepEqual(finished, ['b', 'a']);
-  assert.deepEqual(reply.hookStats, { failed: 1, dropped: 0, timedOut: 0 });
+  assert.deepEqual(reply.hookStats, { failed: 1, dropped: 0, timedOut: 0, skippedUpdates: 0 });
   assert.deepEqual(reply.toolCalls[0].input, { path: 'x' });
   assert.deepEqual((await session.prompt('next', { collectTools: true })).toolCalls, []);
 });
@@ -322,7 +429,7 @@ test('hook limits apply to block prompts and streaming stats reset per turn', as
   assert.equal(reply.toolCalls.length, 2);
   const turn = await session.start('next');
   await turn.result();
-  assert.deepEqual(turn.hookStats, { failed: 0, dropped: 0, timedOut: 0 });
+  assert.deepEqual(turn.hookStats, { failed: 0, dropped: 0, timedOut: 0, skippedUpdates: 0 });
 });
 
 test('identical tool IDs remain independent in overlapping sessions', async t => {

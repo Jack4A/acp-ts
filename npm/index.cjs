@@ -67,6 +67,62 @@ function sessionOptions(input) {
   return typeof input === 'string' ? { cwd: input } : { cwd: process.cwd(), ...input };
 }
 
+const hasObservers = Symbol('hasObservers');
+class ToolHooks {
+  #handlers = new Set();
+  get [hasObservers]() {
+    return this.#handlers.size > 0 || this.toolStarted !== ToolHooks.prototype.toolStarted ||
+      this.toolFinished !== ToolHooks.prototype.toolFinished;
+  }
+  on(phase, handler, { name } = {}) {
+    if (!['started', 'finished'].includes(phase) || typeof handler !== 'function') {
+      throw new TypeError('Expected a tool phase and callable handler');
+    }
+    const entry = { phase, name, handler };
+    this.#handlers.add(entry);
+    return () => { this.#handlers.delete(entry); };
+  }
+  async #emit(phase, tool) {
+    const entries = [...this.#handlers].filter(e =>
+      e.phase === phase && (e.name === undefined || e.name === tool.name));
+    const errors = [];
+    for (const entry of entries) {
+      try { await entry.handler(entries.length > 1 ? structuredClone(tool) : tool); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Tool observer failed');
+  }
+  toolStarted(tool) { return this.#emit('started', tool); }
+  toolFinished(tool) { return this.#emit('finished', tool); }
+}
+
+// Each invocation runs an explicitly supplied module, never a serialized closure.
+function workerHook(moduleURL, { timeoutMs = 5000, concurrency = 4 } = {}) {
+  const { Worker } = require('node:worker_threads');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647 ||
+      !Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError('Invalid worker limits');
+  let active = 0;
+  return async tool => {
+    if (active >= concurrency) throw new Error('Tool worker limit reached');
+    const worker = new Worker(path.join(__dirname, 'tool-worker.cjs'), {
+      workerData: { moduleURL: String(moduleURL), tool },
+    });
+    active++;
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Tool worker timed out')), timeoutMs);
+        worker.once('error', reject);
+        worker.once('exit', () => reject(new Error('Tool worker exited before completing')));
+        worker.once('message', message => message === true ? resolve() : reject(new Error('Tool worker failed')));
+      });
+    } finally {
+      clearTimeout(timer);
+      try { await worker.terminate(); } finally { active--; }
+    }
+  };
+}
+
 class Agent {
   constructor(handle) { this._native = handle; }
   static async spawn(options) {
@@ -75,11 +131,16 @@ class Agent {
       if (typeof hooks !== 'object' || Array.isArray(hooks)) {
         throw new TypeError('hooks must be an object');
       }
-      const names = ['toolStarted', 'toolFinished'];
+      const names = ['toolStarted', 'toolFinished', 'beforePrompt'];
       // Hook instances can carry state alongside their prototype methods.
-      if (!names.some(name => name in hooks)) {
-        const [unknown] = Object.keys(hooks);
-        if (unknown !== undefined) throw new TypeError(`Unknown tool hook: ${unknown}`);
+      const plain = [null, Object.prototype].includes(Object.getPrototypeOf(hooks));
+      for (const key of Object.keys(hooks)) {
+        if (!names.includes(key) && (plain || typeof hooks[key] === 'function')) {
+          throw new TypeError(`Unknown tool hook: ${key}`);
+        }
+      }
+      if (!plain && !names.some(name => name in hooks)) {
+        throw new TypeError('Unknown tool hook: expected beforePrompt, toolStarted or toolFinished');
       }
       for (const name of names) {
         if (hooks[name] !== undefined && typeof hooks[name] !== 'function') {
@@ -87,7 +148,8 @@ class Agent {
         }
       }
     }
-    const observe = hooks ? async ({ phase, tool }) => {
+    const observeTools = hooks?.[hasObservers] ?? (hooks?.toolStarted || hooks?.toolFinished);
+    const observe = observeTools ? async ({ phase, tool }) => {
       if (phase === 'started') await hooks.toolStarted?.(tool);
       if (phase === 'finished') await hooks.toolFinished?.(tool);
       return null;
@@ -100,7 +162,8 @@ class Agent {
       if (item.type === 'permission') return onPermission ? await onPermission(item.request, item) : 'reject-once';
       return onQuestion ? await onQuestion(item.request, item) : { action: 'cancel' };
     } : undefined;
-    return new Agent(await call(() => binding().spawnAgent(config, callback, observe)));
+    const filter = hooks?.beforePrompt ? async blocks => (await hooks.beforePrompt(blocks)) ?? null : undefined;
+    return new Agent(await call(() => binding().spawnAgent(config, callback, observe, filter)));
   }
   static codex(options = {}) { return Agent.spawn({ ...options, agent: 'codex' }); }
   static claude(options = {}) { return Agent.spawn({ ...options, agent: 'claude' }); }
@@ -114,6 +177,16 @@ class Agent {
   static available() { return binding().agents(); }
   static install(agent, options = {}) { return call(() => binding().installAgent(agent, options.offline ?? false)); }
   get info() { return call(() => this._native.get('info')); }
+  lifecycle() {
+    const stream = this._native.lifecycle();
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      async next() {
+        const value = await call(() => stream.nextEvent());
+        return value == null ? { done: true, value: undefined } : { done: false, value };
+      },
+    };
+  }
   get capabilities() { return call(() => this._native.get('capabilities')); }
   get authentication() { return state(call(() => this._native.get('authentication'))); }
   get authMethods() { return call(() => this._native.get('authMethods')); }
@@ -161,7 +234,7 @@ class Session {
       }
       const result = await turn.result();
       if (result.status === 'not_started') throw new SdkError(result.reason, 'NotStarted');
-      const toolCalls = collectTools ? call(() => turn._native.toolCalls()) : [];
+      const toolCalls = collectTools ? turn.toolCalls : [];
       return { text, stopReason: result.stopReason, response: result.response, toolCalls, hookStats: turn.hookStats };
     } catch (error) {
       await turn.cancel().catch(() => {});
@@ -170,11 +243,11 @@ class Session {
   }
   async _start(input, queue, collectTools = false) {
     const handle = await call(() => typeof input === 'string'
-      ? this._native.start(input, queue) : this._native.startBlocks(input, queue, collectTools));
+      ? this._native.start(input, queue, collectTools) : this._native.startBlocks(input, queue, collectTools));
     return new Turn(handle);
   }
-  start(input) { return this._start(input, false); }
-  enqueue(input) { return this._start(input, true); }
+  start(input, { collectTools = false } = {}) { return this._start(input, false, collectTools); }
+  enqueue(input, { collectTools = false } = {}) { return this._start(input, true, collectTools); }
   async compact() { return new Turn(await call(() => this._native.compact())); }
   async command(name, args = '') { return new Turn(await call(() => this._native.command(name, args))); }
   setModel(model) { return call(() => this._native.setModel(model)); }
@@ -196,6 +269,7 @@ class Turn {
   }
   get id() { return this._native.id(); }
   get state() { return state(call(() => this._native.state())); }
+  get toolCalls() { return call(() => this._native.toolCalls()); }
   get hookStats() { return call(() => this._native.hookStats()); }
   result() { return call(() => this._native.result()); }
   steer(text) { return call(() => this._native.steer(text)); }
@@ -233,4 +307,4 @@ class Turn {
   }
 }
 
-module.exports = { Agent, Session, Turn, SdkError };
+module.exports = { Agent, Session, Turn, SdkError, ToolHooks, workerHook };

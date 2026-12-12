@@ -32,6 +32,7 @@
   },
   "files": [
     "npm/index.cjs",
+    "npm/tool-worker.cjs",
     "npm/index.mjs",
     "npm/index.d.ts",
     "npm/native/**/*.node",

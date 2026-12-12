@@ -5,21 +5,21 @@ import { Agent, type Hooks } from '@jack4a/acp-ts';
 
 const hooks: Hooks = {
   toolStarted(tool) {
-    console.log('[开始]', tool.toolCallId, tool.name, '参数', tool.input);
+    console.log('[开始]', tool.toolCallId, tool.name);
   },
   async toolFinished(tool) {
     const elapsed = tool.durationMs == null ? '未知' : `${tool.durationMs} ms`;
-    console.log('[结束]', tool.toolCallId, tool.status, elapsed, '结果', tool.output ?? tool.content);
+    console.log('[结束]', tool.toolCallId, tool.status, elapsed);
   },
 };
 
 const name = argv[2];
 const fixture = fileURLToPath(new URL('../tests/support/agent.py', import.meta.url));
 async function connect() {
-  if (!name) return Agent.command('python3', { args: [fixture], hooks });
+  if (!name) return Agent.command('python3', { args: [fixture], hooks, redactTools: true });
   const preset = Agent.available().find(item => item.id === name);
   if (!preset) throw new Error(`未知 Agent: ${name}`);
-  return Agent.spawn({ agent: preset.id, hooks });
+  return Agent.spawn({ agent: preset.id, hooks, redactTools: true });
 }
 
 const agent = await connect();

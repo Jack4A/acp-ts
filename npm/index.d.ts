@@ -46,9 +46,19 @@ export interface ToolRecord {
   output: unknown;
   content: unknown[];
   durationMs: number | null;
+  truncated: boolean;
 }
-export interface HookStats { dropped: number; timedOut: number; failed: number }
+export interface HookStats { skippedUpdates: number; dropped: number; timedOut: number; failed: number }
+export type ToolHandler = (tool: ToolRecord) => MaybePromise<void>;
+export function workerHook(moduleURL: string | { toString(): string }, options?: { timeoutMs?: number; concurrency?: number }): ToolHandler;
+export class ToolHooks implements Hooks {
+  beforePrompt?: (blocks: ContentBlock[]) => MaybePromise<Input | null>;
+  on(phase: 'started' | 'finished', handler: ToolHandler, options?: { name?: string }): () => void;
+  toolStarted(tool: ToolRecord): Promise<void>;
+  toolFinished(tool: ToolRecord): Promise<void>;
+}
 export interface Hooks {
+  beforePrompt?: (blocks: ContentBlock[]) => MaybePromise<Input | null>;
   toolStarted?: (tool: ToolRecord) => MaybePromise<void>;
   toolFinished?: (tool: ToolRecord) => MaybePromise<void>;
 }
@@ -56,6 +66,9 @@ export interface SpawnOptions {
   hooks?: Hooks;
   hookTimeoutMs?: number;
   hookCapacity?: number;
+  maxToolCalls?: number;
+  maxToolBytes?: number;
+  redactTools?: boolean;
   agent?: AgentKind;
   executable?: string;
   args?: string[];
@@ -74,7 +87,16 @@ export interface SpawnOptions {
 }
 export type PresetOptions = Omit<SpawnOptions, 'agent'>;
 export interface SessionOptions { cwd?: string; model?: string; queueCapacity?: number; mcpServers?: JsonObject[]; meta?: JsonObject }
-export interface Capabilities { resume: boolean; history: boolean; steer: boolean; close: boolean; list: boolean }
+export type LifecycleEvent =
+  | { type: 'agent_ready' | 'agent_closed' }
+  | { type: 'session_started'; sessionId: string; resumed: boolean }
+  | { type: 'session_closed'; sessionId: string }
+  | { type: 'turn_queued' | 'turn_started'; sessionId: string; turnId: string }
+  | { type: 'usage_updated'; sessionId: string; turnId: string; usage: JsonObject }
+  | { type: 'turn_finished'; sessionId: string; turnId: string; stopReason: string }
+  | { type: 'turn_skipped'; sessionId: string; turnId: string; reason: string }
+  | { type: 'turn_error'; sessionId: string; turnId: string; error: unknown };
+export interface Capabilities { toolEvents: boolean | null; toolResults: boolean | null; usage: boolean | null; toolInterception: boolean; resume: boolean; history: boolean; steer: boolean; close: boolean; list: boolean }
 export interface InitializeInfo { protocolVersion: number; agentInfo?: { name: string; version?: string }; agentCapabilities: JsonObject; [key: string]: unknown }
 export interface AuthMethod { id: string; name: string; description?: string; type?: string; [key: string]: unknown }
 export interface AuthenticationState { status: 'unverified' | 'required' | 'authenticating' | 'authenticated' | 'failed' | 'closed'; methodId?: string; error?: unknown }
@@ -123,6 +145,7 @@ export class Agent implements AsyncDisposable {
   static available(): { id: AgentKind; name: string }[];
   static install(agent: AgentKind, options?: { offline?: boolean }): Promise<{ agent: AgentKind; version: string; launcher: string; cached: boolean }>;
   readonly info: InitializeInfo;
+  lifecycle(): AsyncIterableIterator<LifecycleEvent>;
   readonly capabilities: Capabilities;
   readonly authentication: AuthenticationState;
   readonly authMethods: AuthMethod[];
@@ -148,8 +171,8 @@ export class Session implements AsyncDisposable {
   readonly queue: string[];
   readonly pendingInteractions: Interaction[];
   prompt(input: Input, options?: { collectTools?: boolean }): Promise<Reply>;
-  start(input: Input): Promise<Turn>;
-  enqueue(input: Input): Promise<Turn>;
+  start(input: Input, options?: { collectTools?: boolean }): Promise<Turn>;
+  enqueue(input: Input, options?: { collectTools?: boolean }): Promise<Turn>;
   compact(): Promise<Turn>;
   command(name: string, args?: string): Promise<Turn>;
   setModel(id: string): Promise<void>;
@@ -167,6 +190,7 @@ export class Turn implements AsyncIterableIterator<Event> {
   private constructor();
   readonly id: string;
   readonly state: TurnState;
+  readonly toolCalls: ToolRecord[];
   readonly hookStats: HookStats;
   result(): Promise<TurnOutcome>;
   steer(input: string): Promise<JsonObject>;
